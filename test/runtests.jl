@@ -1133,6 +1133,40 @@ end
             end
         end
 
+        @testset "Remove duplicates uses the requested keys and the real rowid" begin
+            db = SQLite.DB()
+            try
+                ids(sql) = columntable(DBInterface.execute(db, sql)).id
+                SQLite.execute(db, """CREATE TABLE t ("group", "a""b")""")
+                SQLite.execute(db, "INSERT INTO t VALUES (1, 'x'), (1, 'y'), (1, 'y'), (2, 'x')")
+                for keys in (["typo"], ["group", "typo"])
+                    @test_throws SQLiteException SQLite.removeduplicates!(db, "t", keys)
+                    @test ids("SELECT rowid AS id FROM t ORDER BY rowid") == 1:4
+                end
+                SQLite.removeduplicates!(db, "t", ["GROUP", "a\"b"])
+                @test ids("SELECT rowid AS id FROM t ORDER BY rowid") == [1, 3, 4]
+
+                # A user column named _rowid_ can repeat across distinct groups.
+                SQLite.execute(db, "CREATE TABLE items (k, _RowId_)")
+                SQLite.execute(db, "INSERT INTO items VALUES ('a', 4), ('a', 3), ('b', 5), ('b', 4)")
+                SQLite.removeduplicates!(db, "items", ["k"])
+                @test ids("SELECT rowid AS id FROM items ORDER BY rowid") == [2, 4]
+
+                # Generated columns can also hide a rowid name.
+                SQLite.execute(db, "CREATE TABLE generated (k, _rowid_ AS (0), rowid AS (0))")
+                SQLite.execute(db, "INSERT INTO generated (k) VALUES (1), (1), (2)")
+                SQLite.removeduplicates!(db, "generated", ["k"])
+                @test ids("SELECT oid AS id FROM generated ORDER BY oid") == [2, 3]
+
+                SQLite.execute(db, "CREATE TABLE hidden (k, _rowid_, rowid, oid)")
+                SQLite.execute(db, "INSERT INTO hidden VALUES (1, 1, 1, 1), (1, 2, 2, 2)")
+                @test_throws SQLiteException SQLite.removeduplicates!(db, "hidden", ["k"])
+                @test ids("SELECT oid AS id FROM hidden ORDER BY oid") == [1, 2]
+            finally
+                close(db)
+            end
+        end
+
         @testset "Issue #193: Throw informative error on duplicate column names" begin
             db = SQLite.DB()
             @test_throws SQLiteException SQLite.load!(
