@@ -984,28 +984,42 @@ function createindex!(
     return
 end
 
+# Declared columns take precedence over SQLite's built-in rowid names.
+# table_xinfo includes generated and hidden columns that table_info omits.
+function rowidname(db::DB, table::AbstractString)
+    names = DBInterface.execute(db, "PRAGMA table_xinfo($(esc_id(table)))") do rows
+        [row.name for row in rows]
+    end
+    for alias in ("_rowid_", "rowid", "oid")
+        any(name -> C.sqlite3_stricmp(name, alias) == 0, names) || return alias
+    end
+    throw(SQLiteException("Columns in $(esc_id(table)) hide all three SQLite rowid names"))
+end
+
 """
     SQLite.removeduplicates!(db, table, cols)
 
-Removes duplicate rows from `table` based on the values in `cols`, which is an array of column names.
+Keep the row with the largest SQLite rowid for each distinct combination of
+values in `cols`, an array of column names. An unknown column raises a
+`SQLiteException` without deleting any rows.
 
-A convenience method for the common task of removing duplicate
-rows in a dataset according to some subset of columns that make up a "primary key".
+The table must have a rowid accessible through at least one of `_rowid_`,
+`rowid`, or `oid` that is not a declared column.
 """
 function removeduplicates!(
     db::DB,
     table::AbstractString,
     cols::AbstractArray{T},
 ) where {T<:AbstractString}
-    colsstr = ""
-    for c in cols
-        colsstr = colsstr * esc_id(c) * ","
-    end
-    colsstr = chop(colsstr)
+    # An unqualified, double-quoted unknown name can be a string literal in
+    # SQLite, grouping unrelated rows together. Qualification requires a column.
+    colsstr = join(("src.$(esc_id(c))" for c in cols), ", ")
     transaction(db) do
+        id = rowidname(db, table)
         execute(
             db,
-            "DELETE FROM $(esc_id(table)) WHERE _ROWID_ NOT IN (SELECT max(_ROWID_) from $(esc_id(table)) GROUP BY $(colsstr));",
+            "DELETE FROM $(esc_id(table)) WHERE $id NOT IN " *
+            "(SELECT max(src.$id) FROM $(esc_id(table)) AS src GROUP BY $colsstr)",
         )
     end
     execute(db, "ANALYZE $(esc_id(table))")
